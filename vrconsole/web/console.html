@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>长江隧道智慧展厅 VR 综合控制系统</title><style>/* console.css */</style></head>
+<body>
+<section id="gate"><canvas id="tunnelCanvas" aria-hidden="true"></canvas><form id="loginForm" class="login card">
+<div class="brand"><i data-icon="tunnel"></i><b>长江隧道智慧展厅 VR 综合控制系统</b></div>
+<div class="authHeading"><h1 id="loginTitle">账号登录</h1><div id="authModes" class="authModes" role="group" aria-label="账号入口"><button id="loginMode" type="button" aria-pressed="true">登录</button><button id="registerMode" type="button" aria-pressed="false">注册</button></div></div>
+<label>账号<span class="entry"><i data-icon="users"></i><input id="name" type="text" maxlength="40" required autocomplete="username"></span></label>
+<label>密码<span class="entry"><i data-icon="key"></i><input id="password" type="password" maxlength="128" required autocomplete="current-password"><button type="button" class="eye" data-password="password" aria-label="显示密码" aria-pressed="false" data-icon="eye"></button></span></label>
+<label id="repeatBox" hidden>确认密码<span class="entry"><i data-icon="key"></i><input id="repeat" type="password" maxlength="128" autocomplete="new-password"><button type="button" class="eye" data-password="repeat" aria-label="显示密码" aria-pressed="false" data-icon="eye"></button></span></label>
+<div class="authRole"><label>登录身份<select id="loginRole" required aria-describedby="roleHelp"><option value="admin">管理员</option><option value="guest" selected>访客</option></select></label><p id="roleHelp" class="roleHelp"></p></div>
+<small id="caps" hidden>大写锁定已开启</small><small id="loginPolicy">连续 5 次登录失败锁定 15 分钟；身份必须与账号实际角色一致。</small>
+<p id="notice" role="alert" aria-atomic="true"></p><p id="lockCountdown" role="timer" aria-live="off" hidden></p><button id="enter" class="primary" disabled>登录</button>
+</form></section>
+<div id="desk" hidden>
+<nav id="rail" aria-label="主导航"><div class="mark" data-icon="tunnel"></div><div id="tools"></div></nav>
+<aside id="side"><div class="identity" aria-label="长江隧道智慧展厅 VR 综合控制系统"><b>长江隧道智慧展厅</b><span>VR 综合控制系统</span></div><div id="sideBody"></div></aside>
+<main><header><div class="pageTitle"><button id="fold" class="iconBtn" title="折叠或展开侧栏" aria-label="折叠或展开侧栏" aria-controls="side" data-icon="panel"></button><h1 id="title"></h1><span class="badge" id="counts" hidden></span></div><div id="actions" class="actions"></div></header><div id="content" tabindex="-1"></div><footer id="foot" role="status"></footer></main>
+<button id="avatar" title="账号菜单" aria-label="账号菜单" aria-expanded="false"></button>
+<div id="menu" class="popup" hidden></div></div>
+<dialog id="themeDialog" aria-labelledby="themeTitle"><form id="themeForm" class="stack"><h2 id="themeTitle">新建主题</h2><p id="themeDeleteNotice" hidden></p><label id="themeNameField">主题名称<input id="themeName" name="name" required maxlength="30" autocomplete="off" placeholder="输入主题名称" aria-describedby="themeHelp"></label><small id="themeHelp">1–30 字；创建后可在该主题内上传影片。</small><p id="themeError" role="alert"></p><div class="actions"><button type="button" data-act="cancelTheme">取消</button><button id="saveTheme" type="submit" class="primary">创建主题</button></div></form></dialog><dialog id="library" aria-labelledby="libraryTitle"><div class="sectionHead"><h2 id="libraryTitle">主题片库</h2><button type="button" data-act="closeLibrary" aria-label="关闭片库并返回主题">关闭</button></div><div id="filmPanel"></div><p id="filmError" role="alert"></p></dialog><dialog id="modal"><form id="modalForm"><h2 id="modalTitle"></h2><div id="fields"></div><p id="formError" role="alert"></p><div class="actions"><button type="button" id="cancel">取消</button><button class="primary" id="save">保存</button></div></form></dialog>
+<dialog id="removeHeadsetDialog" aria-labelledby="removeHeadsetTitle" aria-describedby="removeHeadsetHelp">
+<form id="removeHeadsetForm">
+<h2 id="removeHeadsetTitle">删除设备</h2>
+<p id="removeHeadsetHelp"></p>
+<p id="removeHeadsetError" role="alert" hidden></p>
+<div class="actions"><button type="button" id="cancelHeadsetRemoval" autofocus>取消</button><button type="submit" id="confirmHeadsetRemoval" class="danger">删除设备</button></div>
+</form>
+</dialog>
+<dialog id="dispatchDialog" aria-labelledby="dispatchTitle"><form id="dispatchForm">
+<h2 id="dispatchTitle"></h2><p id="dispatchHelp"></p><div class="actions"><button type="button" id="cancelDispatch" autofocus>取消</button><button class="primary" id="confirmDispatch" type="submit">确认</button></div>
+</form></dialog>
+<dialog id="volumeDialog" aria-labelledby="volumeTitle"><form id="volumeForm">
+<h2 id="volumeTitle"></h2><label>目标音量（%）<input type="number" id="volumeTarget" min="0" max="100" step="1" required></label><p id="volumeError" role="alert" hidden></p><div class="actions"><button type="button" id="cancelVolume">取消</button><button class="primary" id="confirmVolume" type="submit">设置音量</button></div>
+</form></dialog>
+<input type="file" id="themeCoverPicker" accept="image/png,image/jpeg,image/webp" hidden>
+<div id="toast" role="status" hidden></div><script>/* console.addresses */</script><script>/* console.js */</script></body></html>

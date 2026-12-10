@@ -1,0 +1,15 @@
+/build/
+/dist/
+.venv/
+__pycache__/
+*.py[cod]
+.env
+.env.*
+*.db
+*.sqlite*
+*.log
+*.exe
+*.apk
+*.zip
+*.pem
+*.key
