@@ -85,9 +85,9 @@ class Controls:
             return user
         role = auth.require(token)
         common = {"status", "logout"}
-        operation = {"videos", "previewVideo", "command"}
+        operation = {"videos", "previewVideo", "command", "syncPlay"}
         administration = {"themeCreate", "themeDelete", "setTheme", "setMotionPreference", "uploadVideo", "cart",
-                          "addHeadset", "pairHeadset", "removeHeadset",
+                          "addHeadset", "pairHeadset", "removeHeadset", "transferFilm",
                           "videoAdd", "videoEdit", "videoDelete", "users", "create",
                           "edit", "delete", "unlock", "reset", "logs", "export"}
         allowed = common | operation
@@ -133,7 +133,28 @@ class Controls:
                         themes=self._videos.themes(), lan=self._lan,
                         key=self._hub.key if role == "admin" else None,
                         urls=self._urls if role == "admin" else [],
+                        transfer=self._hub.transfers.snapshot() if role == "admin" else None,
+                        sync=self._hub.sync.snapshot(),
                         cart=self._cart.snapshot())
+        if action == "syncPlay":
+            film = self._videos.get(data["content_id"])
+            self._hub.sync_play(film)
+            with auth.db:
+                auth.audit(auth.name, "同步切片", film["title"])
+            return self._hub.sync.snapshot()
+        if action == "transferFilm":
+            if not self._lan:
+                raise ValueError("请用局域网模式启动中控")
+            film = self._videos.get(data["content_id"])
+            if not film["media_file"]:
+                raise ValueError("这部影片在中控没有可传输的文件")
+            source = (self._media.folder / film["media_file"]).resolve()
+            if source.parent != self._media.folder.resolve():
+                raise ValueError("影片文件位置无效")
+            self._hub.transfer_film(film, source, data.get("retry") is True)
+            with auth.db:
+                auth.audit(auth.name, "传输影片", film["title"])
+            return self._hub.transfers.snapshot()
         if action == "addHeadset":
             return self._hub.headsets.add()
         if action == "removeHeadset":

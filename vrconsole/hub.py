@@ -10,6 +10,9 @@ from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect
 from websockets.sync.server import serve
 
+from .film_transfer import FilmTransfers
+from .sync_playback import SyncPlayback
+
 
 STATES = ("idle", "playing", "paused")
 COMMANDS = ("play", "pause", "stop", "volume")
@@ -22,6 +25,8 @@ class Hub:
         self.devices = {}
         self.connections = {}
         self.headsets = headsets
+        self.transfers = FilmTransfers()
+        self.sync = SyncPlayback()
         self.server = serve(self.session, host, port, max_size=4096,
                             compression=None, ping_interval=10, ping_timeout=10)
         self.port = self.server.socket.getsockname()[1]
@@ -52,10 +57,20 @@ class Hub:
                 device = name
                 self.connections[name] = ws
                 self.devices[name] = dict(id=name, kind=kind, online=True, state="waiting",
-                                          seconds=0, content_id=None, duration=None, lastReport=time.monotonic())
+                                          seconds=0, content_id=None, duration=None, lastReport=time.monotonic(),
+                                          film_transfer=kind == "headset" and hello.get("film_transfer") is True,
+                                          sync_play=kind == "headset" and hello.get("sync_play") is True)
                 ws.send('{"type":"welcome","state_ack":true}' if acknowledge else '{"type":"welcome"}')
             for raw in ws:
                 report = json.loads(raw)
+                if report.get("type") in ("sync_checked", "sync_ready", "sync_started", "sync_failed"):
+                    self.sync.report(name, ws, report)
+                    continue
+                if report.get("type") in ("film_next", "film_result"):
+                    reply = self.transfers.report(name, ws, report)
+                    if reply is not None:
+                        ws.send(reply)
+                    continue
                 seconds = report["seconds"]
                 if (report.get("type") != "state" or report["state"] not in STATES
                         or type(seconds) is not int or not 0 <= seconds <= 2147483647):
@@ -93,6 +108,8 @@ class Hub:
                     if self.connections.get(device) is ws:
                         del self.connections[device]
                         self.devices[device]["online"] = False
+                self.transfers.disconnected(ws)
+                self.sync.disconnected(device, ws)
 
     def remove_headset(self, device_id):
         with self.lock:
@@ -100,6 +117,8 @@ class Hub:
             connection = self.connections.pop(name, None)
             self.devices.pop(name, None)
         if connection is not None:
+            self.transfers.disconnected(connection)
+            self.sync.disconnected(name, connection)
             connection.close(1008, "device removed")
         return name
 
@@ -114,11 +133,30 @@ class Hub:
                     devices[name]["pending"] = not bool(paired)
             return sorted(devices.values(), key=lambda device: device["id"])
 
+    def transfer_film(self, film, source, retry=False):
+        with self.lock:
+            devices = [(d["id"], d["online"] and not d["stale"], d.get("film_transfer", False),
+                        self.connections.get(d["id"])) for d in self.snapshot() if d["kind"] == "headset"]
+            self.transfers.start(film, source, devices, retry)
+
+    def sync_play(self, film):
+        with self.lock:
+            ready = [device for device in self.snapshot() if device["kind"] == "headset"
+                     and device["online"] and not device["stale"]]
+            if not ready:
+                raise ValueError("当前没有在线头显")
+            older = [device["id"] for device in ready if not device.get("sync_play")]
+            if older:
+                raise ValueError("以下头显需升级到 1.5 才能同步切片：" + "、".join(older))
+            self.sync.start(film, {device["id"]: self.connections[device["id"]] for device in ready})
+
     def send(self, target, action, film=None, *, volume=None):
         if action not in COMMANDS:
             raise ValueError("unknown command")
         if action == "volume" and (type(volume) is not int or not 0 <= volume <= 100):
             raise ValueError("音量须为 0–100 的整数")
+        if action in ("play", "pause", "stop"):
+            self.sync.cancel("已执行其他播放操作")
         with self.lock:
             recipients = [(name, ws) for name, ws in self.connections.items()
                           if target is None or target == name]

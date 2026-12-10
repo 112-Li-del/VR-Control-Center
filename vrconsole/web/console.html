@@ -29,8 +29,14 @@
 <dialog id="dispatchDialog" aria-labelledby="dispatchTitle"><form id="dispatchForm">
 <h2 id="dispatchTitle"></h2><p id="dispatchHelp"></p><div class="actions"><button type="button" id="cancelDispatch" autofocus>取消</button><button class="primary" id="confirmDispatch" type="submit">确认</button></div>
 </form></dialog>
-<dialog id="volumeDialog" aria-labelledby="volumeTitle"><form id="volumeForm">
-<h2 id="volumeTitle"></h2><label>目标音量（%）<input type="number" id="volumeTarget" min="0" max="100" step="1" required></label><p id="volumeError" role="alert" hidden></p><div class="actions"><button type="button" id="cancelVolume">取消</button><button class="primary" id="confirmVolume" type="submit">设置音量</button></div>
-</form></dialog>
 <input type="file" id="themeCoverPicker" accept="image/png,image/jpeg,image/webp" hidden>
-<div id="toast" role="status" hidden></div><script>/* console.addresses */</script><script>/* console.js */</script></body></html>
+<dialog id="transferDialog" aria-labelledby="transferTitle">
+<form id="transferForm">
+<h2 id="transferTitle">传输影片</h2>
+<label>选择已上传的 MP4 影片<select id="transferFilmId" required></select></label>
+<p id="transferReady" class="muted"></p>
+<section id="transferBatch" aria-label="传输进度" hidden></section>
+<p id="transferError" role="alert" hidden></p>
+<div class="actions"><button type="button" id="closeTransfer">关闭</button><button type="button" id="retryTransfer" hidden>重试未完成设备</button><button type="submit" id="startTransfer" class="primary">传输到在线头显</button></div>
+</form></dialog>
+<div id="toast" role="status" aria-live="polite" aria-relevant="additions"></div><script>/* console.addresses */</script><script>/* console.js */</script></body></html>

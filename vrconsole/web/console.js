@@ -17,6 +17,9 @@ const paths={
 };
 paths.battery='M3 7h16v10H3z M22 10v4m-16-4v4m4-4v4m4-4v4';
 paths.more='M5 12h1m6 0h1m6 0h1';
+paths.check='M5 12l4 4L19 6';
+paths.volumeLow='M4 9h4l5-4v14l-5-4H4z M17 10q2 2 0 4';
+paths.volumeHigh='M3 9h4l5-4v14l-5-4H3z M16 9q3 3 0 6m3-9q6 6 0 12';
 const icon=k=>`<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[k]}"/></svg>`;
 document.querySelectorAll('[data-icon]').forEach(e=>e.innerHTML=icon(e.dataset.icon));
 const names={video:'视频播放',join:'接入新设备',car:'小车控制',profile:'个人信息',users:'账号管理',logs:'操作日志',theme:'外观',about:'关于'};
@@ -30,8 +33,8 @@ const roleHelp={admin:'全部功能：播放、小车模拟控制、设备接入
 const admin=()=>session?.role==='admin', control=()=>['admin','guest'].includes(session?.role);
 const pageAllowed=p=>Boolean(session)&&Object.hasOwn(names,p)&&(p==='video'||admin());
 const pageName=p=>names[p];
-const adminActions=new Set(['users','logs','create','edit','delete','unlock','export','videoAdd','videoEdit','videoDelete','uploadVideo','setTheme','setMotionPreference','themeCreate','themeDelete','cart','addHeadset','pairHeadset','removeHeadset']);
-const controlActions=new Set(['videos','command','previewVideo']);
+const adminActions=new Set(['users','logs','create','edit','delete','unlock','export','videoAdd','videoEdit','videoDelete','uploadVideo','setTheme','setMotionPreference','themeCreate','themeDelete','cart','addHeadset','pairHeadset','removeHeadset','transferFilm']);
+const controlActions=new Set(['videos','command','previewVideo','syncPlay']);
 let authMode='login',loginLockedUntil=0,loginLockTimer=0,loginBusy=false,loginReady=false,loginAccountVersion=0;
 const accountLocks=new Map();
 // Match SQLite NOCASE for ASCII account names without changing non-ASCII names.
@@ -76,6 +79,7 @@ const button=(text,act,attrs='',cls='')=>`<button class="${cls}" data-act="${act
 const nav=(p,k,label)=>button(icon(k)+esc(label),'nav',`data-page="${p}"`,'navrow '+(page===p?'active':''));
 function showError(message){
  const field=$('library').open?'filmError':$('modal').open?'formError':session?'foot':'notice';
+ if(field==='foot'&&$(field).textContent!==message)showToast(message,'error');
  $(field).textContent=message;
 }
 async function api(action,data={}){
@@ -88,7 +92,10 @@ async function api(action,data={}){
 }
 function closeMenu(){$('menu').hidden=true;$('avatar').setAttribute('aria-expanded','false')}
 function leave(){resetLibrary();resetThemeDialog();cartHistory.length=0;lastCartEntry='';covers.clear();revealKey=false;joinStep=0;enrollId='';enrollAddress='';filmChoices.clear();globalFilm='';held=null;session=null;snapshot=null;users=[];logs=[];query={};selected='';filter='all';signature='';revision++;closeMenu();$('modal').close();$('modalForm').reset();$('fields').replaceChildren();$('desk').hidden=true;$('gate').hidden=false;
- $('removeHeadsetDialog').close();$('dispatchDialog').close();$('volumeDialog').close();uncheckedDevices.clear();themeFilter=null;
+ $('removeHeadsetDialog').close();$('dispatchDialog').close();$('transferDialog').close();uncheckedDevices.clear();
+ recentHeadsets.clear();copiedAddresses.clear();$('toast').replaceChildren();emergencyLatched=false;
+ delete $('counts').dataset.counts;
+ for(const context of volumeContexts.values())clearTimeout(context.timer);volumeContexts.clear();syncFilm='';syncError='';appliedSyncJob='';
  for(const id of ['menu','content','sideBody','actions'])$(id).replaceChildren();
  loginAccountVersion++;clearLoginLock();resetPasswords();authMode='login';renderAuth();$('notice').textContent='';$('notice').classList.remove('success');$('content').classList.remove('moving');$('name').focus()}
 async function init(){loginReady=false;updateLoginButton();setup=await api('setupNeeded');authMode=setup?'setup':'login';loginAccountChanged();renderAuth();loginReady=true;updateLoginButton()}
@@ -135,7 +142,7 @@ function showMenu(){
 }
 function shell(){
  const modules=['video',...(admin()?['join','car']:[])];
- $('tools').innerHTML=modules.map(p=>button(icon(p),'nav',`data-page="${p}" title="${pageName(p)}" aria-label="${pageName(p)}"`,page===p?'active':'')).join('');
+ $('tools').innerHTML=modules.map(p=>button(icon(p),'nav',`data-page="${p}" title="${pageName(p)}" aria-label="${pageName(p)}" ${page===p?'aria-current="page"':''}`,page===p?'active':'')).join('');
  $('tools').style.setProperty('--tool',Math.max(0,modules.indexOf(page)));$('tools').style.setProperty('--visible',modules.includes(page)?1:0);
  $('counts').hidden=page!=='video';$('title').textContent=pageName(page);$('actions').innerHTML='';$('foot').textContent=settings()?'长江隧道智慧展厅 VR 综合控制系统':page==='car'?'模拟模式 · 未接入实体车辆':'WebSocket · 设备状态由客户端上报';
  const saved=readPreference(`sidebar.${page}`);
@@ -151,7 +158,11 @@ async function navigate(to){
  stopMotion();closeMenu();revision++;const version=revision;
  if(page==='join'&&to!=='join')revealKey=false;page=to;if(!settings())lastModule=to;
  signature='';$('content').scrollTop=0;shell();$('content').innerHTML='<div class="skeleton" aria-label="正在加载"></div>';
- if(!settings()){if(snapshot)draw();await readStatus();animateRoute(version);return}
+ if(!settings()){
+  const hasStatus=Boolean(snapshot);
+  if(hasStatus){draw();animateRoute(version)}
+  await readStatus();if(!hasStatus)animateRoute(version);return
+ }
  if(page==='users'){const rows=await api('users');if(version!==revision)return;users=rows}
  if(page==='logs'){const rows=await api('logs',query);if(version!==revision)return;logs=rows}
  if(version===revision){drawSettings();animateRoute(version)}
@@ -159,9 +170,10 @@ async function navigate(to){
 function matches(d){return filter==='all'||(filter==='online'?responsiveDevice(d):!responsiveDevice(d))}
 const filmThemes=['隧道展示','桥梁展示'];
 let globalFilm='',filmChoices=new Map(),libraryFilter=null,libraryLegacy=false,libraryView='list';
-const uncheckedDevices=new Set(),legacyFilter=Symbol('legacy'),compactThemes=matchMedia('(max-width: 1450px), (max-height: 800px)');
+const uncheckedDevices=new Set();
 const lastObservedReport=new Map(),reportClock=new Intl.DateTimeFormat('zh-CN',{hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
-let themeFilter=null,themeOpen=null,dispatchAction=null,volumeDevice=null;
+let dispatchAction=null,syncFilm='',syncError='',startingSync=false,appliedSyncJob='';
+const neo3VolumeSteps=15,volumeContexts=new Map();
 const responsiveDevice=d=>d.online&&!d.stale;
 const checkedDevices=()=>snapshot.devices.filter(d=>responsiveDevice(d)&&!uncheckedDevices.has(d.id));
 let previewActive=false,libraryGeneration=0,mediaTicketQueue=Promise.resolve(),cancelCover=null,releaseProbe=null;
@@ -222,22 +234,21 @@ function themeCard(category,index){
  const image=custom&&/^data:image\/webp;base64,[a-z0-9+/=]+$/i.test(custom)?`<img alt="" src="${custom}">`:'';
  const menu=admin()?`<details class="topicMenu"><summary aria-label="${esc(category)}主题选项">···</summary><div class="inlineMenu">${['renameTheme','themeCover','deleteTheme'].map((act,i)=>button(['重命名','更换封面','删除'][i],act,`data-category="${esc(category)}"`)).join('')}</div></details>`:'';
  const cover=image||(photo?'':topicArt(index%3));
- return `<article class="topicEntry">${button(`<span class="topicCover topicCover${index%3} ${photo}">${cover}</span><span class="topicInfo"><b>${esc(category)}</b><small>${filteredFilms(category).length} 部影片</small></span>`,'themeFilter',`data-category="${esc(category)}" aria-pressed="${themeFilter===category}"`,'topicCard'+(themeFilter===category?' active':''))}${menu}</article>`;
+ return `<article class="topicEntry">${button(`<span class="topicCover topicCover${index%3} ${photo}">${cover}</span><span class="topicInfo"><b>${esc(category)}</b><small>${filteredFilms(category).length} 部影片</small></span>`,'openTheme',`data-category="${esc(category)}" aria-haspopup="dialog"`,'topicCard')}${menu}</article>`;
 }
 function filmStrip(){
- const old=legacyFilms(),themes=availableThemes(),expanded=themeOpen??!compactThemes.matches;
- const films=themeFilter===legacyFilter?old:themeFilter===null?snapshot.videos:filteredFilms(themeFilter);
- const tab=(label,key,attrs)=>button(label,'themeFilter',`${attrs} aria-pressed="${themeFilter===key}"`,themeFilter===key?'active':'');
- const libraryButton=themeFilter===legacyFilter?button('管理未归档影片','legacyLibrary'):themeFilter!==null?button('打开主题片库','openTheme',`data-category="${esc(themeFilter)}"`):'';
- return `<section class="filmSection selectionPanel"><div class="themeToolbar">${button(expanded?'收起选片':'展开选片','toggleThemes',`aria-expanded="${expanded}" aria-controls="themeContents"`)}<div class="themeFilters" aria-label="影片主题">${tab('全部影片',null,'data-all')}${themes.map(t=>tab(esc(t),t,`data-category="${esc(t)}"`)).join('')}${tab(`未归档 (${old.length})`,legacyFilter,'data-legacy')}</div>${admin()?button(icon('plus')+'新建主题','createTheme'):''}</div>
- <div id="themeContents" ${expanded?'':'hidden'}><div class="topicScroller" id="globalFilmCards">${themes.map(themeCard).join('')}</div><div class="filmChips"><div class="filmChipScroller">${films.map(v=>button(`${esc(v.title)} <time>${filmDuration(v)}</time>`,'assignFilm',`data-id="${esc(v.id)}"`,'filmChip')).join('')||'<small>此分类暂无影片</small>'}</div>${libraryButton}</div></div></section>`;
+ const themes=availableThemes();
+ const unfiled=legacyFilms();
+ return `<section class="filmSection selectionPanel" aria-labelledby="themeSectionTitle">
+ <div class="themeToolbar"><h2 id="themeSectionTitle">主题片库</h2><div class="actions">${unfiled.length?button('整理未归档影片','legacyLibrary','','legacyLibrary'):''}${admin()?button(icon('plus')+'新建主题','createTheme'):''}</div></div>
+ ${themes.length?`<div class="topicScroller" id="globalFilmCards">${themes.map(themeCard).join('')}</div>`:'<p class="muted">暂无主题</p>'}</section>`;
 }
 function deviceFilm(d){
  const actual=findFilm(d.content_id),choice=chosenFilm(d);
  const progress=responsiveDevice(d)&&Number.isInteger(d.seconds)&&d.duration>0;
  const title=d.content_id?(actual?.title||d.content_id):'未上报';
  return `<label class="localFilm">影片<select data-film-device="${esc(d.id)}" aria-label="${esc(d.id)} 选择影片" ${responsiveDevice(d)?'':'disabled'}><option value="">请选择</option>${snapshot.videos.map(v=>`<option value="${esc(v.id)}" ${v.id===choice?'selected':''}>${esc(v.title)}</option>`).join('')}</select></label>
- <div class="filmStatus ${progress?'withProgress':''}">${progress?`<progress aria-label="播放进度" value="${d.seconds}" max="${d.duration}"></progress><time><span data-time="${esc(d.id)}">${filmTime(d.seconds)}</span> / ${filmTime(d.duration)}</time>`:`<small>${esc(title)}</small>`}</div>`;
+ <div class="filmStatus ${progress?'withProgress':''}">${progress?`<div class="reportedProgress" role="progressbar" aria-label="播放进度" aria-valuemin="0" aria-valuemax="${d.duration}" aria-valuenow="${Math.min(d.seconds,d.duration)}"><span style="--played:${Math.min(1,d.seconds/d.duration)}"></span></div><time><span data-time="${esc(d.id)}">${filmTime(d.seconds)}</span> / ${filmTime(d.duration)}</time>`:`<small>${esc(title)}</small>`}</div>`;
 }
 function showLibrary(){
  if(!control()||page!=='video'||(!libraryLegacy&&!availableThemes().includes(libraryFilter)))return;
@@ -336,7 +347,7 @@ $('themeForm').addEventListener('submit',async e=>{
  try{
   if(rename)await renameTheme(rename,name);else await api(deleting?'themeDelete':'themeCreate',{name});
   if(version!==themeGeneration||token!==session?.token)return;
-  themeFilter=deleting?legacyFilter:name;themeOpen=true;signature='';await readStatus();
+  signature='';await readStatus();
   if(version!==themeGeneration||token!==session?.token)return;
   resetThemeDialog();if(deleting)showToast('影片已保留在未归档影片中');else if(rename)showToast('主题已重命名');else openTheme(name);
  }
@@ -378,10 +389,11 @@ document.addEventListener('submit',async e=>{
  }catch(err){if(token===session?.token&&version===libraryGeneration)$('filmError').textContent=err.message}finally{uploadInProgress=false;form.inert=false;submit.disabled=false;$('library').querySelector('[data-act=closeLibrary]').disabled=false}
 });
 const dot=d=>`<span class="dot ${d.online?(d.stale?'warn':d.state==='paused'?'paused':'on'):''}"></span>`;
+const equalizer='<svg class="playingSignal" viewBox="0 0 16 14" aria-hidden="true"><path d="M3 12V3"/><path d="M8 12V3"/><path d="M13 12V3"/></svg>';
 function badge(d){
  const status=d.online?(d.stale?'状态超时':d.state==='playing'?'播放中':d.state==='paused'?'已暂停':'在线'):d.pending?'待配对':'离线';
  const style=d.online?(d.stale?'warn':d.state==='paused'?'paused':d.state==='playing'?'good playing':'good'):'';
- return `<span class="badge ${style}">${dot(d)}${d.online&&!d.stale&&d.state==='playing'?icon('play'):''}${status}</span>`;
+ return `<span class="badge ${style}">${style==='good playing'?equalizer:dot(d)}${status}</span>`;
 }
 const deviceName=d=>d.kind==='sim'?'模拟头显':'PICO Neo 3';
 const deviceAlias=id=>readPreference('headsetAlias.'+id)||'';
@@ -404,11 +416,10 @@ function deviceCard(d){
  const lastSeen=lastObservedReport.get(d.id);
  const subtitle=(alias?d.id+' · ':'')+deviceName(d)+(!d.online&&lastSeen?' · 最后在线 '+reportClock.format(lastSeen.at):'');
  const battery=ready&&Number.isInteger(d.battery)&&d.battery>=0&&d.battery<=100?`<span class="battery ${d.battery<=20?'paused':''}" aria-label="电量 ${d.battery}%">${icon('battery')}${d.battery}%</span>`:'';
- const volume=volumeReady(d)?`<span data-volume-current="${esc(d.id)}">${d.volume_percent}%</span>`:'<span>未上报</span>';
  return `<article data-device="${esc(d.id)}" data-state="${d.stale?'stale':d.state}" class="card device ${d.online?'':'offline'} ${selected===d.id?'located':''}">
  <div class="deviceTop"><input type="checkbox" aria-label="选择 ${esc(d.id)}" data-check-device="${esc(d.id)}" ${ready&&!uncheckedDevices.has(d.id)?'checked':''} ${ready?'':'disabled'}><div class="deviceIdentity"><h3 title="${esc(alias||d.id)}">${esc(alias||d.id)}</h3><small>${esc(subtitle)}</small></div><div class="deviceMeta">${battery}${badge(d)}</div></div>
  ${deviceFilm(d)}
- <div class="deviceVolume"><small>音量 ${volume}</small>${admin()?button('调节','openVolume',`data-id="${esc(d.id)}" aria-label="调节 ${esc(d.id)} 音量" ${volumeReady(d)?'':'disabled'}`):''}</div>
+ ${volumeControl(d.id,[d])}
  <div class="actions transport">${commands([d],d.id)}</div></article>`;
 }
 function video(ds){
@@ -418,10 +429,17 @@ function video(ds){
  $('sideBody').innerHTML='<p class="sectionName">设备列表</p><div class="seg">'+[['all','全部',ds.length],['online','在线',online.length],['offline','离线',ds.length-online.length]].map(([f,n,c])=>button(n+' '+c,'filter',`data-filter="${f}"`,f===filter?'active':'')).join('')+'</div><p class="sectionName">已登记设备</p>'+
  shown.map(d=>button(esc(d.id)+badge(d),'select',`data-id="${esc(d.id)}"`,'navrow deviceNav '+(selected===d.id?'active':''))).join('');
  $('sideBody').querySelector('.seg').style.setProperty('--pos',['all','online','offline'].indexOf(filter));
- $('counts').textContent=`在线 ${online.length}/6 · 播放中 ${playing}`;
- $('content').innerHTML=filmStrip()+`<div class="sectionHead deviceHeading"><h2>设备调度 <small>${shown.length} 台</small></h2>${admin()?button('统一音量','openVolume',online.some(volumeReady)?'':'disabled'):''}</div>
+ const counts=$('counts'),previous=counts.dataset.counts,next=online.length+':'+playing;
+ if(previous!==next){
+  const [wasOnline,wasPlaying]=(previous||'').split(':');
+  counts.innerHTML=`在线 <b class="${previous&&wasOnline!==String(online.length)?'countChange':''}">${online.length}</b>/6 · 播放中 <b class="${previous&&wasPlaying!==String(playing)?'countChange':''}">${playing}</b>`;
+  counts.dataset.counts=next;
+ }
+ $('content').innerHTML=filmStrip()+`<div class="sectionHead deviceHeading"><h2>设备调度 <small>${shown.length} 台</small></h2>${admin()?`<div class="actions">${button('传输影片','openTransfer')}${volumeControl('',online)}</div>`:''}</div>
+ <div class="syncControls"><label>同步切片<select id="syncFilm"><option value="">选择影片</option>${snapshot.videos.map(film=>`<option value="${esc(film.id)}" ${film.id===syncFilm?'selected':''}>${esc(film.title)}</option>`).join('')}</select></label>${button('同步切换并播放','syncPlay','id="syncStart" disabled','primary')}<span id="syncResult" role="status"></span></div>
  <div class="deviceViewport"><div class="grid deviceGrid">${shown.length?shown.map(deviceCard).join(''):`<div class="card empty">${ds.length?'当前筛选下没有设备':'尚未接入头显'}${admin()&&!ds.length?nav('join','join','接入新设备'):''}</div>`}</div></div>`;
  document.querySelector('.deviceViewport').scrollTop=scroll;
+ paintSync();
 }
 function confirmDispatch(title,help,label,action){
  dispatchAction=action;
@@ -433,33 +451,160 @@ $('dispatchForm').onsubmit=async e=>{
  e.preventDefault();const action=dispatchAction;dispatchAction=null;$('dispatchDialog').close();
  try{if(action)await action()}catch(error){showError(error.message)}
 };
-function openVolume(id){
- if(!admin())return;
- volumeDevice=id||null;
- const devices=snapshot.devices.filter(d=>volumeReady(d)&&(!id||d.id===id));
- if(!devices.length)return;
- $('volumeTitle').textContent=id?`设置 ${id} 音量`:`设置 ${devices.length} 台在线头显音量`;
- const values=new Set(devices.map(d=>d.volume_percent));
- $('volumeTarget').value=values.size===1?devices[0].volume_percent:'';
- $('volumeError').hidden=true;$('volumeDialog').showModal();$('volumeTarget').focus();
+function volumeInfo(key,devices){
+ const entries=devices.filter(volumeReady),values=new Set(entries.map(d=>d.volume_percent));
+ const caption=key?'音量':'统一音量';
+ const text=!entries.length?(key?'未上报':'暂无在线头显'):values.size===1?`${entries[0].volume_percent}%`:'各台不同';
+ return {entries,caption,text};
 }
-$('cancelVolume').onclick=()=>$('volumeDialog').close();
-$('volumeForm').onsubmit=async e=>{
- e.preventDefault();const submit=$('confirmVolume'),error=$('volumeError');
- if(submit.disabled)return;
- submit.disabled=true;error.hidden=true;
+function volumeControl(key,devices){
+ const {entries,caption,text}=volumeInfo(key,devices);
+ const context=volumeContexts.get(key);
+ const percent=context&&Date.now()<context.holdUntil?context.last:entries[0]?.volume_percent||0;
+ const level=Math.round(percent*neo3VolumeSteps/100);
+ return `<div class="deviceVolume ${key?'':'groupVolume'}" data-volume-control="${esc(key)}"><small>${caption} <span data-volume-reading>${esc(text)}</span></small>
+ ${admin()?`<div class="volumeSlider">${icon('volumeLow')}<div class="volumeRail" style="--volume-fill:${percent}%"><div class="volumeTrack" aria-hidden="true"></div><input type="range" min="0" max="${neo3VolumeSteps}" step="1" value="${level}" data-volume-input="${esc(key)}" aria-label="${key?esc(key)+' 音量':'统一音量'}" aria-valuetext="${percent}%" ${entries.length?'':'disabled'}></div>${icon('volumeHigh')}</div>`:''}</div>`;
+}
+function paintVolumeTrack(slider){
+ const percent=Math.round(100*slider.valueAsNumber/neo3VolumeSteps);
+ slider.closest('.volumeRail').style.setProperty('--volume-fill',`${percent}%`);
+ slider.setAttribute('aria-valuetext',`${percent}%`);
+ return percent;
+}
+function paintVolumeReadings(){
+ for(const control of document.querySelectorAll('[data-volume-control]')){
+  const key=control.dataset.volumeControl,context=volumeContexts.get(key);
+  const info=volumeInfo(key,key?snapshot.devices.filter(d=>d.id===key):snapshot.devices);
+  control.querySelector('[data-volume-reading]').textContent=info.text;
+  const slider=control.querySelector('[data-volume-input]');
+  if(!slider)continue;
+  slider.disabled=!info.entries.length;
+  if(slider!==volumePointer?.slider&&(!context||Date.now()>=context.holdUntil)&&info.entries.length){
+   slider.value=Math.round(info.entries[0].volume_percent*neo3VolumeSteps/100);
+   paintVolumeTrack(slider);
+  }
+ }
+}
+async function sendVolume(key,context){
+ clearTimeout(context.timer);
+ if(volumeContexts.get(key)!==context||context.sending||context.pending===null||context.token!==session?.token)return;
+ const value=context.pending;
+ context.pending=null;context.sending=true;
  try{
-  const count=await api('command',{action:'volume',target:volumeDevice,volume_percent:$('volumeTarget').valueAsNumber});
+  const count=await api('command',{action:'volume',target:key||null,volume_percent:value});
   if(!count)throw Error('当前没有支持音量控制的在线头显');
-  $('volumeDialog').close();showToast(`已向 ${count} 台头显发送音量指令`);await readStatus();
- }catch(err){error.textContent=err.message;error.hidden=false}
- finally{submit.disabled=false}
-};
+  await readStatus();
+ }catch(err){if(context.token===session?.token)showError(err.message)}
+ finally{
+  context.sending=false;
+  if(context.pending!==null)void sendVolume(key,context);
+ }
+}
+document.addEventListener('input',e=>{
+ const slider=e.target,key=slider.dataset?.volumeInput;
+ if(key===undefined||!admin())return;
+ let context=volumeContexts.get(key);
+ if(!context){context={token:session.token,pending:null,sending:false,timer:0};volumeContexts.set(key,context)}
+ context.pending=context.last=paintVolumeTrack(slider);
+ context.holdUntil=Date.now()+1600;
+ clearTimeout(context.timer);context.timer=setTimeout(()=>sendVolume(key,context),130);
+});
+document.addEventListener('change',e=>{
+ const key=e.target.dataset?.volumeInput,context=volumeContexts.get(key);
+ if(context)void sendVolume(key,context);
+ if(e.target.id==='syncFilm'){syncFilm=e.target.value;syncError='';paintSync()}
+});
+let volumePointer=null;
+document.addEventListener('pointerdown',e=>{
+ if(e.target.dataset?.volumeInput===undefined||e.target.disabled)return;
+ const rail=e.target.closest('.volumeRail');
+ volumePointer={id:e.pointerId,slider:e.target,rail};rail.classList.add('dragging');
+});
+window.addEventListener('pointermove',e=>{
+ if(e.pointerId!==volumePointer?.id)return;
+ const rail=volumePointer.rail,{left,right}=rail.getBoundingClientRect();
+ const overshoot=e.clientX<left?e.clientX-left:Math.max(0,e.clientX-right);
+ const stretch=Math.min(22,Math.sqrt(Math.abs(overshoot))*2);
+ rail.style.setProperty('--volume-elastic',String(1+stretch/Math.max(1,right-left)));
+ rail.style.setProperty('--volume-origin',overshoot<0?'right':'left');
+});
+for(const event of ['pointerup','pointercancel'])window.addEventListener(event,e=>{
+ if(e.pointerId!==volumePointer?.id)return;
+ volumePointer.rail.classList.remove('dragging');volumePointer.rail.style.removeProperty('--volume-elastic');
+ volumePointer=null;
+});
+function paintSync(){
+ const start=$('syncStart'),result=$('syncResult'),select=$('syncFilm');
+ if(!start)return;
+ const sync=snapshot.sync;
+ const text={checking:'正在检查各台头显的片源',preparing:'片源齐全，正在预加载',scheduled:'已准备好，等待同步起播',playing:`${sync?.count||0} 台已开始播放`,failed:sync?.error};
+ const label=syncError||(sync?text[sync.phase]:'');
+ if(result.textContent!==label)result.textContent=label;
+ select.disabled=startingSync||Boolean(sync?.active);
+ start.disabled=select.disabled||!select.value||!snapshot.devices.some(d=>d.kind==='headset'&&responsiveDevice(d));
+}
+async function beginSync(){
+ if(startingSync||!syncFilm)return;
+ const token=session.token;
+ startingSync=true;syncError='';paintSync();
+ try{
+  const batch=await api('syncPlay',{content_id:syncFilm});
+  if(token===session?.token){snapshot.sync=batch;await readStatus()}
+ }catch(error){if(token===session?.token)syncError=error.message}
+ finally{startingSync=false;if(token===session?.token)paintSync()}
+}
+let startingTransfer=false,transferRender='';
+const transferLabels={preparing:'准备中',sending:'接收中',verifying:'校验中',done:'已保存',failed:'传输失败',offline:'离线 · 已跳过',upgrade:'需升级 · 已跳过'};
+function openTransfer(){
+ if(!admin())return;
+ const select=$('transferFilmId');
+ const available=snapshot.videos.filter(film=>film.media_file?.toLowerCase().endsWith('.mp4'));
+ select.replaceChildren(new Option('请选择影片',''),...available.map(film=>new Option(film.title,film.id)));
+ const preselected=[globalFilm,snapshot.transfer?.content_id,available.length===1?available[0].id:''].find(id=>available.some(film=>film.id===id));
+ if(preselected)select.value=preselected;
+ $('transferError').hidden=true;$('transferDialog').showModal();paintTransfer();
+}
+function paintTransfer(){
+ if(!$('transferDialog').open||!snapshot)return;
+ const online=snapshot.devices.filter(d=>d.kind==='headset'&&responsiveDevice(d));
+ const supported=online.filter(d=>d.film_transfer),supportedIds=new Set(supported.map(d=>d.id));
+ const batch=snapshot.transfer,select=$('transferFilmId'),status=$('transferBatch'),retry=$('retryTransfer');
+ $('transferReady').textContent=select.options.length===1?'片库里还没有可传输的 MP4 文件。':`${supported.length} 台在线头显可接收${online.length>supported.length?`，${online.length-supported.length} 台需升级 APK 1.4`:''}。`;
+ $('startTransfer').disabled=startingTransfer||Boolean(batch?.active)||!select.value||!supported.length;
+ const unfinished=batch?.devices.filter(d=>d.status!=='done')||[];
+ retry.hidden=Boolean(batch?.active)||!unfinished.length;
+ retry.disabled=startingTransfer||!unfinished.some(d=>supportedIds.has(d.id));
+ status.hidden=!batch;
+ const key=JSON.stringify(batch);
+ if(key===transferRender)return;
+ transferRender=key;
+ status.innerHTML=batch?`<h3>${esc(batch.title)}</h3><ul class="transferRows">${batch.devices.map(device=>{
+  const percent=Math.floor(100*device.received/batch.size);
+  return `<li><strong>${esc(device.id)}</strong><span>${esc(transferLabels[device.status])}${device.error?` · ${esc(device.error)}`:''}</span>${['sending','verifying','done'].includes(device.status)?`<progress aria-label="${esc(device.id)} 接收进度" value="${device.received}" max="${batch.size}"></progress><small>${percent}%</small>`:''}</li>`;
+ }).join('')}</ul>`:'';
+}
+async function startTransfer(retry){
+ if(startingTransfer||!admin())return;
+ const id=retry?snapshot.transfer?.content_id:$('transferFilmId').value;
+ if(!id)return;
+ const error=$('transferError');startingTransfer=true;error.hidden=true;paintTransfer();
+ try{snapshot.transfer=await api('transferFilm',{content_id:id,retry});await readStatus()}
+ catch(err){error.textContent=err.message;error.hidden=false}
+ finally{startingTransfer=false;paintTransfer()}
+}
+$('closeTransfer').onclick=()=>$('transferDialog').close();
+$('transferFilmId').onchange=paintTransfer;
+$('retryTransfer').onclick=()=>startTransfer(true);
+$('transferForm').onsubmit=e=>{e.preventDefault();void startTransfer(false)};
 async function playAll(){
  const online=snapshot.devices.filter(responsiveDevice),missing=online.filter(d=>!chosenFilm(d));
  const send=async()=>{
   const devices=snapshot.devices.filter(d=>eligible(d,'play',chosenFilm(d)));
-  for(const device of devices)await api('command',{action:'play',target:device.id,content_id:chosenFilm(device)});
+  let signaled=false;
+  for(const device of devices){
+   const count=await api('command',{action:'play',target:device.id,content_id:chosenFilm(device)});
+   if(count&&!signaled&&page==='video'){signaled=true;signalPulse($('actions').querySelector('[data-command=play]'))}
+  }
   await readStatus();
  };
  if(missing.length)confirmDispatch('部分设备未选片',`未选片：${missing.map(d=>d.id).join('、')}`,'跳过并播放',send);
@@ -506,6 +651,27 @@ async function thumbnails(){
 }
 let joinStep=0,revealKey=false,enrollId='',enrollAddress='',enrollBusy=false,otherAddressesOpen=false,editingAlias='';
 function jsonMarkup(obj){return esc(JSON.stringify(obj,null,2)).replace(/(&quot;.*?&quot;)(\s*:)?/g,(all,s,key)=>`<span class="${key?'jsonKey':'jsonString'}">${all}</span>`)}
+const recentHeadsets=new Map(),copiedAddresses=new Map();
+const copyMarks=()=>`<span class="copyMarks">${icon('copy')}${icon('check')}</span>`;
+function paintEnrollmentFeedback(){
+ const now=performance.now();
+ for(const [id,until] of recentHeadsets)if(until<=now)recentHeadsets.delete(id);
+ for(const row of $('content').querySelectorAll('[data-roster-id]')){
+  const until=recentHeadsets.get(row.dataset.rosterId);
+  if(until&&!row.classList.contains('headsetArrived')){
+   row.style.setProperty('--arrival-delay',`${until-now-2000}ms`);
+   row.classList.add('headsetArrived');
+  }else if(!until)row.classList.remove('headsetArrived');
+ }
+ $('content').querySelector('.radar')?.classList.toggle('radarArrival',recentHeadsets.size>0);
+ for(const [value,until] of copiedAddresses)if(until<=now)copiedAddresses.delete(value);
+ for(const button of $('content').querySelectorAll('[data-act=copy]')){
+  const copied=copiedAddresses.has(button.dataset.value);
+  button.classList.toggle('copied',copied);
+  button.title=copied?'已复制':'复制';
+  button.setAttribute('aria-label',button.title);
+ }
+}
 function join(ds){
  if(!admin())return;
  const steps=['连接中控','注册头显','确认状态'];
@@ -516,7 +682,7 @@ function join(ds){
  const device=ds.find(d=>d.id===enrollId);
  $('actions').innerHTML=button(icon('plus')+'添加设备','addHeadset',enrollBusy?'disabled':'','primary');
  $('sideBody').innerHTML='<p class="sectionName">连接方式</p><div class="navrow">'+icon('join')+'WebSocket</div>';
- const copy=v=>button(icon('copy'),'copy',`aria-label="复制" title="复制" data-value="${esc(v)}"`);
+ const copy=v=>button(copyMarks(),'copy',`aria-label="复制" title="复制" data-value="${esc(v)}"`,'copyButton');
  const addressRow=(item)=>`<div class="addressRow"><label title="${esc(item.description)}"><input type="radio" name="consoleAddress" value="${esc(item.url)}" ${item.url===enrollAddress?'checked':''} ${enrollBusy?'disabled':''}><span><code>${esc(item.url)}</code>${item.name?`<small>${esc(item.name)}</small>`:''}</span></label>${item.recommended?'<small class="badge">局域网推荐</small>':''}${copy(item.url)}</div>`;
  const hello={type:'hello',id:enrollId||ds.find(d=>d.kind==='headset')?.id||'VR-01',kind:'headset',key:snapshot.key};
  const technical=`<details class="networkDetails"><summary>手动配对参数</summary><div class="addressRow"><code>${revealKey?esc(snapshot.key):'••••••••'}</code>${button(revealKey?'隐藏':'显示','reveal')}${copy(snapshot.key)}</div><div class="snippet"><pre>${jsonMarkup({...hello,key:revealKey?snapshot.key:'••••••••'})}</pre>${copy(JSON.stringify(hello))}</div></details>`;
@@ -532,13 +698,14 @@ function join(ds){
   const id=esc(d.id),alias=deviceAlias(d.id),ip=typeof d.ip==='string'&&d.ip?d.ip:'';
   const signal=d.signal_strength;
   const name=editingAlias===d.id?`<input data-alias-input="${id}" maxlength="32" aria-label="${id} 别名" value="${esc(alias)}" placeholder="输入别名">`:`<b>${esc(alias||d.id)}</b>${alias?`<small>${id}</small>`:''}`;
-  return `<div class="radarRow deviceRoster"><div class="rosterIdentity">${name}${ip?`<code>${esc(ip)}</code>`:''}${Number.isFinite(signal)?`<small>信号 ${signal} dBm</small>`:''}</div><div class="actions">
+  return `<div class="radarRow deviceRoster" data-roster-id="${id}"><div class="rosterIdentity">${name}${ip?`<code>${esc(ip)}</code>`:''}${Number.isFinite(signal)?`<small>信号 ${signal} dBm</small>`:''}</div><div class="actions">
   ${badge(d)}${d.pending?button('继续配对','resumeHeadset',`data-id="${id}" ${enrollBusy?'disabled':''}`):''}
   ${d.kind==='headset'?`<details class="deviceMenu"><summary aria-label="${id} 设备选项">···</summary><div class="inlineMenu">${button('编辑别名','editAlias',`data-id="${id}"`)}${button('删除设备','removeHeadset',`data-id="${id}" aria-label="删除 ${id}" ${enrollBusy?'disabled':''}`,'removeHeadsetButton')}</div></details>`:''}</div></div>`;
  }).join('');
  $('content').innerHTML=`${snapshot.lan?'':'<div class="warning">当前仅监听本机。接入真机时请直接启动 VRConsole.exe。</div>'}<div class="joinGrid">
  <section class="card wizard"><div class="stepper">${steps.map((step,i)=>button(`<b>0${i+1}</b>${step}`,'joinStep',`data-step="${i}" aria-current="${i===joinStep?'step':'false'}"`,i===joinStep?'active':'')).join('')}</div><div class="sectionHead"><h2>${steps[joinStep]}</h2>${device?.pending?'<span class="badge">待配对</span>':''}</div><div class="wizardBody">${detail}</div></section>
- <section class="card scan"><div class="spaced"><h2>连接监测</h2><span class="badge ${online?'good':''}">${online} 台在线</span></div><div class="radar"><i></i>${connected.map((d,i)=>`<span title="${esc(d.id)}" class="${d.stale?'stale':''}" style="left:${50+Math.cos(i*2.4)*28}%;top:${50+Math.sin(i*2.4)*28}%"></span>`).join('')}</div><h3>已登记设备 · ${ds.length}</h3>${rows||'<p class="muted">等待设备接入</p>'}</section></div>`;
+ <section class="card scan"><div class="spaced"><h2>连接监测</h2><span class="badge ${online?'good':''}">${online} 台在线</span></div><div class="radar"><i></i><b aria-hidden="true"></b>${connected.map((d,i)=>`<span title="${esc(d.id)}" class="${d.stale?'stale':''}" style="left:${50+Math.cos(i*2.4)*28}%;top:${50+Math.sin(i*2.4)*28}%"></span>`).join('')}</div><h3>已登记设备 · ${ds.length}</h3>${rows||'<p class="muted">等待设备接入</p>'}</section></div>`;
+ paintEnrollmentFeedback();
 }
 function openHeadsetRemoval(id){
  const device=snapshot.devices.find(d=>d.id===id&&d.kind==='headset');
@@ -604,30 +771,75 @@ function car(){
  $('actions').innerHTML=control()?button(connected?'断开模拟连接':'连接模拟器','connection'):'';
  if(!control()){$('content').innerHTML=cartReadOnly();paintMotion(c);return}
  $('content').innerHTML=`<div class="sectionHead"><h2>模拟小车</h2><span class="badge warn">模拟模式 · 无实体硬件</span></div>
- <div class="drive"><section class="card"><h3>方向控制</h3><div class="driveScene" id="driveScene"><div class="roadGrid"></div><div class="vehicle">${carDrawing}</div></div><div class="pad">${Object.entries(directions).filter(([k])=>k!=='stop').map(([k,n])=>`<button data-dir="${k}" aria-label="${n}" title="${n}" ${connected&&control()?'':'disabled'}>${icon(k==='back'?'down':k)}</button>`).join('')}<span>${icon('car')}</span></div>
+ <div class="drive"><section class="card"><h3>方向控制</h3><div class="driveScene" id="driveScene"><div class="roadGrid"></div><div class="vehicle">${carDrawing}</div><div class="motionHud"><small>指令方向／速度</small>${motionCompass}</div></div><div class="pad">${Object.entries(directions).filter(([k])=>k!=='stop').map(([k,n])=>`<button data-dir="${k}" aria-label="${n}" title="${n}" ${connected&&control()?'':'disabled'}>${icon(k==='back'?'down':k)}</button>`).join('')}<span>${icon('car')}</span></div>
  <small>按住方向键或 WASD 移动，松开即停。</small></section><section class="card stack speedCard"><div><h3>速度设定</h3><label>模拟速度 ${gauge()}<input aria-label="速度" id="speed" type="range" min="1" max="100" value="${speed}" ${control()&&connected?'':'disabled'}></label></div>
  <div class="instrument"><span>运动状态</span><b id="motion"></b></div>${button(icon('stop')+'急停','emergency',control()?'':'disabled','danger')}</section></div><section class="card history"><div class="sectionHead"><h2>本次会话指令日志</h2><small>最近 60 条</small></div><ol id="cartHistory"></ol></section>`;
  paintHistory();
  paintMotion(c);
 }
+const motionCompass=`<svg id="motionCompass" viewBox="0 0 100 100" aria-hidden="true">
+ <circle cx="50" cy="50" r="43"/><circle cx="50" cy="50" r="23"/><path class="axes" d="M7 50h86M50 7v86"/>
+ <path class="sector forward" d="M28 22a36 36 0 0 1 44 0l-10 11a20 20 0 0 0-24 0z"/>
+ <path class="sector right" d="M28 22a36 36 0 0 1 44 0l-10 11a20 20 0 0 0-24 0z" transform="rotate(90 50 50)"/>
+ <path class="sector back" d="M28 22a36 36 0 0 1 44 0l-10 11a20 20 0 0 0-24 0z" transform="rotate(180 50 50)"/>
+ <path class="sector left" d="M28 22a36 36 0 0 1 44 0l-10 11a20 20 0 0 0-24 0z" transform="rotate(270 50 50)"/>
+ <g class="motionPoint"><circle cx="50" cy="50" r="4"/><path d="M41 50h4m10 0h4m-9-9v4m0 10v4"/></g>
+ </svg>`;
+let emergencyLatched=false;
 function paintMotion(c){if($('driveScene')){$('driveScene').dataset.dir=c.direction;$('driveScene').classList.toggle('disconnected',!c.connected);$('content').classList.toggle('moving',c.connected&&c.direction!=='stop')}
- if($('motion'))$('motion').textContent=directions[c.direction]+(c.speed?' · '+c.speed+'%':'');
+ const compass=$('motionCompass');
+ if(compass){
+  const n=c.connected?c.speed*.28:0;
+  compass.dataset.direction=c.direction;
+  compass.style.setProperty('--vector-x',`${c.direction==='left'?-n:c.direction==='right'?n:0}px`);
+  compass.style.setProperty('--vector-y',`${c.direction==='forward'?-n:c.direction==='back'?n:0}px`);
+ }
+ if($('motion')){
+  $('motion').textContent=emergencyLatched?'已执行急停':directions[c.direction]+(c.speed?' · '+c.speed+'%':'');
+  $('motion').classList.toggle('emergencyActive',emergencyLatched);
+ }
  document.querySelectorAll('[data-dir]').forEach(b=>b.classList.toggle('active',b.dataset.dir===c.direction))}
 function draw(){
  if(!snapshot||settings())return;const ds=snapshot.devices;
  if(selected&&!ds.some(d=>d.id===selected&&matches(d)))selected='';
- const sig=page==='car'?JSON.stringify([page,snapshot.cart.connected]):JSON.stringify([page,session.role,filter,selected,snapshot.cart.connected,snapshot.themes,snapshot.videos,ds.map(({seconds,lastReport,...d})=>d)]);
- if(sig!==signature && ['video','join'].includes(page) && document.querySelector('select:open, .topicMenu[open], .deviceMenu[open], [data-alias-input]:focus'))return;
+ const sig=page==='car'?JSON.stringify([page,snapshot.cart.connected]):JSON.stringify([page,session.role,filter,selected,snapshot.cart.connected,snapshot.themes,snapshot.videos,ds.map(({seconds,lastReport,volume_percent,...d})=>({...d,hasVolume:Number.isInteger(volume_percent)}))]);
+ if(sig!==signature && ['video','join'].includes(page) && (volumePointer||document.querySelector('select:open, .topicMenu[open], .deviceMenu[open], [data-alias-input]:focus')))return;
  if(sig!==signature){signature=sig;if(page==='video'){video(ds);thumbnails()}if(page==='join')join(ds);if(page==='car')car()}
- else if(page==='video'){document.querySelectorAll('[data-time]').forEach(e=>{const d=ds.find(d=>d.id===e.dataset.time);if(d){e.textContent=filmTime(d.seconds);e.closest('.filmStatus').querySelector('progress').value=d.seconds}})}
+ else if(page==='video'){document.querySelectorAll('[data-time]').forEach(e=>{
+  const d=ds.find(d=>d.id===e.dataset.time);
+  if(!d)return;
+  e.textContent=filmTime(d.seconds);
+  const progress=e.closest('.filmStatus').querySelector('.reportedProgress');
+  progress.setAttribute('aria-valuenow',Math.min(d.seconds,d.duration));
+  progress.firstElementChild.style.setProperty('--played',Math.min(1,d.seconds/d.duration));
+ })}
  else if(page==='car')paintMotion(snapshot.cart);
  if(page==='video'&&!control())paintMotion(snapshot.cart);
 }
 async function readStatus(){
  const s=await api('status');if(held&&!s.cart.connected)stopMotion(true);
+ if(snapshot){
+  const previous=new Map(snapshot.devices.map(d=>[d.id,d]));
+  for(const device of s.devices){
+   const old=previous.get(device.id);
+   if(device.kind!=='headset')continue;
+   if(responsiveDevice(device)&&(!old||!responsiveDevice(old))){
+    recentHeadsets.set(device.id,performance.now()+2000);
+    showToast(`${device.id} 已上线`,'success',device.id);
+   }else if(old&&responsiveDevice(old)&&!responsiveDevice(device)){
+    recentHeadsets.delete(device.id);
+    showToast(`${device.id} ${device.online?'状态超时':'已离线'}`,'error',device.id);
+   }
+  }
+ }
  for(const device of s.devices)if(responsiveDevice(device)&&device.state!=='waiting'&&Number.isFinite(device.lastReport)&&lastObservedReport.get(device.id)?.report!==device.lastReport)
   lastObservedReport.set(device.id,{report:device.lastReport,at:Date.now()});
- snapshot=s;draw();
+ if(s.sync?.phase==='playing'&&s.sync.job!==appliedSyncJob){
+  appliedSyncJob=s.sync.job;
+  for(const id of s.sync.targets)filmChoices.set(id,s.sync.content_id);
+  signature='';
+ }
+ snapshot=s;draw();paintTransfer();paintVolumeReadings();paintSync();if(page==='join')paintEnrollmentFeedback();
 }
 async function poll(){if(!session||polling)return;polling=true;try{await readStatus()}catch(e){stopMotion();showError(e.message)}finally{polling=false}}
 function table(headers,rows){return '<table><thead><tr>'+headers.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+
@@ -671,7 +883,11 @@ document.addEventListener('submit',async e=>{if(e.target.id!=='filters')return;e
  const v=revision,result=await api('logs',q);if(v!==revision)return;query=q;logs=result;drawSettings();
  }catch(e){showError(e.message)}});
 async function carCall(action,extra={}){if(!admin())return;const n=++seq;const c=await api('cart',{action,seq:n,...extra});
- if(n===seq&&snapshot){logCart(action,c);snapshot.cart=c;if(page==='car')draw()}return c}
+ if(n===seq&&snapshot){
+  if(action==='emergency')emergencyLatched=true;
+  else if(['move','connect','disconnect'].includes(action))emergencyLatched=false;
+  logCart(action,c);snapshot.cart=c;if(page==='car')draw()
+ }return c}
 function stopMotion(force=false){if(!held&&!force)return;held=null;if(session&&admin())carCall('stop').catch(e=>showError(e.message))}
 function move(dir,source){if(page!=='car'||!connected||!admin()||held||!$('menu').hidden||$('modal').open)return;
  held={dir,source};driveTick()}
@@ -691,7 +907,6 @@ function readPreference(key){try{return localStorage.getItem(`vr-console.${key}`
 function writePreference(key,value){localStorage.setItem(`vr-console.${key}`,value)}
 function setFolded(folded){$('desk').classList.toggle('folded',folded);$('fold').setAttribute('aria-expanded',String(!folded))}
 $('fold').onclick=()=>{const folded=!$('desk').classList.contains('folded');setFolded(folded);try{writePreference(`sidebar.${page}`,folded)}catch{}};$('avatar').onclick=showMenu;
-compactThemes.addEventListener('change',()=>{if(page==='video'&&themeOpen===null)refreshGlobalFilms()});
 document.addEventListener('click',e=>{
  const summary=e.target.closest('.topicMenu summary,.deviceMenu summary'),menu=summary?.parentElement;
  for(const open of document.querySelectorAll('.topicMenu[open],.deviceMenu[open]'))if(!open.contains(e.target))open.open=false;
@@ -704,10 +919,9 @@ document.addEventListener('click',async e=>{
   if(['uploadFilm','filmEdit','filmDelete','createTheme','deleteTheme','renameTheme','themeCover','editAlias','connection','emergency','joinStep','reveal','copy','addHeadset','pairHeadset','resumeHeadset','removeHeadset','setMotion','setTheme','edit','create','delete','unlock','clear','export'].includes(act)&&!admin())return;
   if(['library','openTheme','legacyLibrary','previewFilm','pickFilm','command','connection','emergency'].includes(act)&&!control())return;
   switch(act){
- case 'toggleThemes':themeOpen=!(themeOpen??!compactThemes.matches);refreshGlobalFilms();break;
- case 'themeFilter':themeFilter=b.hasAttribute('data-legacy')?legacyFilter:b.hasAttribute('data-all')?null:b.dataset.category;themeOpen=true;refreshGlobalFilms();break;
- case 'assignFilm':case 'pickFilm':selectGlobal(id);break;
- case 'openVolume':openVolume(id);break;
+ case 'pickFilm':selectGlobal(id);break;
+ case 'syncPlay':await beginSync();break;
+ case 'openTransfer':openTransfer();break;
  case 'openTheme':openTheme(b.dataset.category);break;
  case 'legacyLibrary':openTheme(null,true);break;
  case 'createTheme':openThemeDialog();break;
@@ -730,7 +944,11 @@ document.addEventListener('click',async e=>{
  case 'select':selected=id;draw();document.querySelector(`[data-device="${CSS.escape(id)}"]`)?.scrollIntoView({block:'nearest',behavior:document.documentElement.dataset.motion==='full'?'smooth':'instant'});break;
  case 'command':b.disabled=true;try{
   if(!id&&command==='play')await playAll();
-  else{const device=snapshot.devices.find(d=>d.id===id);if(!id||device){await api('command',{action:command,target:id||null,content_id:device?chosenFilm(device):''});await readStatus()}}
+  else{const device=snapshot.devices.find(d=>d.id===id);if(!id||device){
+   const count=await api('command',{action:command,target:id||null,content_id:device?chosenFilm(device):''});
+   if(count&&command==='play'&&page==='video')signalPulse(document.querySelector(`[data-device="${CSS.escape(id)}"] [data-command=play]`));
+   await readStatus()
+  }}
  }finally{signature='';draw()}break;
  case 'joinStep':joinStep=Number(b.dataset.step);join(snapshot.devices);break;
  case 'resumeHeadset':enrollId=id;joinStep=enrollAddress?1:0;join(snapshot.devices);$('pairUsb')?.focus();break;
@@ -754,9 +972,14 @@ document.addEventListener('click',async e=>{
   break;
  }
  case 'reveal':revealKey=!revealKey;join(snapshot.devices);break;
- case 'copy':{const t=b.dataset.value;try{await navigator.clipboard.writeText(t)}catch{const input=document.createElement('textarea');input.value=t;document.body.append(input);input.select();const ok=document.execCommand('copy');input.remove();if(!ok)throw Error('复制失败，请选中字段复制')}b.textContent='✓';showToast('已复制');setTimeout(()=>{if(b.isConnected)b.innerHTML=icon('copy')},1200);break}
+ case 'copy':{const t=b.dataset.value;try{await navigator.clipboard.writeText(t)}catch{const input=document.createElement('textarea');input.value=t;document.body.append(input);input.select();const ok=document.execCommand('copy');input.remove();if(!ok)throw Error('复制失败，请选中字段复制')}
+  copiedAddresses.set(t,performance.now()+1500);paintEnrollmentFeedback();showToast('已复制');
+  setTimeout(paintEnrollmentFeedback,1510);break}
  case 'connection':held=null;await carCall(connected?'disconnect':'connect');break;
- case 'emergency':held=null;await carCall('emergency');break;
+ case 'emergency':{
+  held=null;const stop=carCall('emergency');
+  signalPulse(document.querySelector('.drive'),'stop');await stop;break;
+ }
  case 'setMotion':await saveMotion(b.dataset.level);drawSettings();break;
  case 'setTheme':await api('setTheme',{theme:b.dataset.theme});document.documentElement.dataset.theme=b.dataset.theme;drawSettings();break;
  case 'edit':case 'create':case 'delete':accountDialog(act,user);break;
@@ -788,23 +1011,31 @@ async function saveMotion(level){
 }
 reduceMotion.addEventListener('change',applyMotion);
 function motionPanel(){return `<section class="card preference"><h2>动效强度</h2><p class="muted">跟随系统的减少动态效果偏好自动降级。</p><div class="actions">${Object.entries(motionLevels).map(([v,n])=>button(n,'setMotion',`data-level="${v}" aria-pressed="${v===motionPreference}"`,v===motionPreference?'active':'')).join('')}</div></section>`}
-let noticeTimeout,swipeOrigin;
-function showToast(message){
- const box=$('toast');box.hidden=false;box.textContent=message;
- box.getAnimations({subtree:true}).forEach(a=>{a.cancel();a.play()});
- clearTimeout(noticeTimeout);noticeTimeout=setTimeout(()=>box.hidden=true,3000);
-}
-$('toast').onpointerdown=e=>{swipeOrigin=e.clientX;e.target.setPointerCapture(e.pointerId)};
-$('toast').onpointerup=e=>{if(Math.abs(e.clientX-swipeOrigin)>25)$('toast').hidden=true};
-document.addEventListener('click',e=>{
- const b=e.target.closest('button.primary');
- if(!b||e.detail===0||document.documentElement.dataset.motion!=='full')return;
- for(let i=0;i<5;i++){
-  const mark=document.createElement('i');mark.className='spark';mark.style.left=e.clientX+'px';mark.style.top=e.clientY+'px';
-  document.body.append(mark);const angle=i*Math.PI*2/5;
-  mark.animate([{opacity:1},{transform:`translate(${Math.cos(angle)*22}px,${Math.sin(angle)*22}px)`,opacity:0}],240).finished.then(()=>mark.remove());
+function showToast(message,kind='success',deviceId=''){
+ const stack=$('toast');
+ for(const item of stack.children){
+  if(item.textContent===message&&!item.classList.contains('leaving'))return;
+  if(deviceId&&item.dataset.deviceId===deviceId){item.remove();break}
  }
-});
+ if(stack.childElementCount>=4)stack.firstElementChild.remove();
+ const item=document.createElement('div');
+ item.className='toastItem';item.dataset.kind=kind;item.dataset.deviceId=deviceId;item.textContent=message;
+ function dismiss(){
+  if(!item.isConnected||item.classList.contains('leaving'))return;
+  if(document.documentElement.dataset.motion==='off'){item.remove();return}
+  item.classList.add('leaving');setTimeout(()=>item.remove(),160);
+ }
+ stack.append(item);setTimeout(dismiss,3000);
+}
+function signalPulse(target,type='play'){
+ if(!target||document.documentElement.dataset.motion==='off')return;
+ const {x,y,width,height}=target.getBoundingClientRect();
+ if(!width||!height)return;
+ const pulse=document.createElement('div');
+ pulse.className='commandPulse';pulse.dataset.kind=type;pulse.setAttribute('aria-hidden','true');
+ Object.assign(pulse.style,{left:`${x}px`,top:`${y}px`,width:`${width}px`,height:`${height}px`});
+ $('desk').append(pulse);setTimeout(()=>pulse.remove(),520);
+}
 const tunnelCanvas=$('tunnelCanvas'),tunnelCtx=tunnelCanvas.getContext('2d');
 let tunnelFrame=0;
 function syncTunnel(){
@@ -841,9 +1072,11 @@ document.querySelectorAll('[data-password]').forEach(b=>b.onclick=()=>passwordTo
 for(const ev of ['keydown','keyup'])$('loginForm').addEventListener(ev,e=>{$('caps').hidden=!e.getModifierState('CapsLock')});
 function animateRoute(version){
  if(version!==revision||document.documentElement.dataset.motion==='off')return;
- const items=[...$('content').querySelectorAll(':scope > *, .grid > article')].slice(0,10);
- items.forEach((el,i)=>el.animate([{opacity:0,transform:'translateY(8px)'},{opacity:1,transform:'none'}],
- {duration:document.documentElement.dataset.motion==='full'?220:100,delay:document.documentElement.dataset.motion==='full'?i*40:0,fill:'backwards'}));
+ const items=$('content').querySelectorAll('.topicCard,.deviceGrid > article,.joinGrid > .card,.drive > .card:not(.speedCard),.history,:scope > .card');
+ [...items].slice(0,8).forEach((el,i)=>{
+  el.style.setProperty('--entry-delay',`${i*30}ms`);
+  el.classList.add('routeEntrance');
+ });
 }
 
 const cartHistory=[];
