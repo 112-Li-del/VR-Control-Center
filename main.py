@@ -172,6 +172,12 @@ class Controls:
             pair_over_usb(self._hub.headsets, device_id, address, self._hub.key)
             return device_id
         if action == "command":
+            if data.get("action") == "seek":
+                target, content, seconds = data.get("target"), data.get("content_id"), data.get("seconds")
+                self._hub.seek(target, content, seconds)
+                with auth.db:
+                    auth.audit(auth.name, "调整播放进度", f"{target} · {content} · {seconds} 秒")
+                return 1
             if data.get("action") not in ("play", "pause", "stop", "volume"):
                 raise ValueError("未知的头显操作")
             if data["action"] == "volume" and role != "admin":

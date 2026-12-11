@@ -89,6 +89,7 @@ class Hub:
                         break
                     self.devices[name].update(state=report["state"], seconds=seconds,
                                               content_id=content, duration=duration,
+                                              can_seek=kind == "headset" and report.get("can_seek") is True,
                                               lastReport=time.monotonic())
                     if volume is not None:
                         self.devices[name]["volume_percent"] = volume
@@ -149,6 +150,27 @@ class Hub:
             if older:
                 raise ValueError("以下头显需升级到 1.5 才能同步切片：" + "、".join(older))
             self.sync.start(film, {device["id"]: self.connections[device["id"]] for device in ready})
+
+    def seek(self, target, content_id, seconds):
+        if not isinstance(target, str) or not isinstance(content_id, str) or type(seconds) is not int:
+            raise ValueError("请选择头显、影片和有效的播放位置")
+        with self.lock:
+            device = self.devices.get(target)
+            socket = self.connections.get(target)
+            sync = self.sync.snapshot()
+            if sync and sync["active"]:
+                raise ValueError("请等待同步切片完成")
+            if not socket or not device or time.monotonic() - device["lastReport"] > 5:
+                raise ValueError("头显已离线或状态超时")
+            if device["content_id"] != content_id or device["state"] not in ("playing", "paused"):
+                raise ValueError("头显正在切换影片，请重新选择播放位置")
+            if not device.get("can_seek") or not 0 <= seconds < (device["duration"] or 0):
+                raise ValueError("当前影片或头显不支持此播放位置")
+            try:
+                socket.send(json.dumps(dict(type="command", action="seek", commandId=uuid.uuid4().hex,
+                                            content_id=content_id, seconds=seconds)))
+            except ConnectionClosed:
+                raise ValueError("头显已断开连接") from None
 
     def send(self, target, action, film=None, *, volume=None):
         if action not in COMMANDS:

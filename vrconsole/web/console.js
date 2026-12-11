@@ -85,7 +85,7 @@ function showError(message){
 async function api(action,data={}){
  if(adminActions.has(action)&&!admin())throw Error('仅管理员可执行此操作');
  if(controlActions.has(action)&&!control())throw Error('请以管理员或访客身份登录');
- if(action==='command'&&!Object.hasOwn(actions,data.action)&&data.action!=='volume')throw Error('未知的头显操作');
+ if(action==='command'&&!Object.hasOwn(actions,data.action)&&!['volume','seek'].includes(data.action))throw Error('未知的头显操作');
  const token=session?.token||'',r=await pywebview.api.request(action,data,token);
  if(token && token!==session?.token)throw Error('会话已切换');
  if(r.error){if(r.login)leave();const error=Error(r.error);error.locked_until=r.locked_until;throw error}return r.value;
@@ -94,6 +94,7 @@ function closeMenu(){$('menu').hidden=true;$('avatar').setAttribute('aria-expand
 function leave(){resetLibrary();resetThemeDialog();cartHistory.length=0;lastCartEntry='';covers.clear();revealKey=false;joinStep=0;enrollId='';enrollAddress='';filmChoices.clear();globalFilm='';held=null;session=null;snapshot=null;users=[];logs=[];query={};selected='';filter='all';signature='';revision++;closeMenu();$('modal').close();$('modalForm').reset();$('fields').replaceChildren();$('desk').hidden=true;$('gate').hidden=false;
  $('removeHeadsetDialog').close();$('dispatchDialog').close();$('transferDialog').close();uncheckedDevices.clear();
  recentHeadsets.clear();copiedAddresses.clear();$('toast').replaceChildren();emergencyLatched=false;
+ seekPointer=null;
  delete $('counts').dataset.counts;
  for(const context of volumeContexts.values())clearTimeout(context.timer);volumeContexts.clear();syncFilm='';syncError='';appliedSyncJob='';
  for(const id of ['menu','content','sideBody','actions'])$(id).replaceChildren();
@@ -247,9 +248,44 @@ function deviceFilm(d){
  const actual=findFilm(d.content_id),choice=chosenFilm(d);
  const progress=responsiveDevice(d)&&Number.isInteger(d.seconds)&&d.duration>0;
  const title=d.content_id?(actual?.title||d.content_id):'未上报';
+ const draggable=control()&&d.can_seek&&d.content_id&&d.duration>1;
+ const current=Math.min(d.seconds,d.duration);
+ const bar=draggable?`<div class="reportedProgress seekTrack" style="--played:${current/d.duration}"><span aria-hidden="true"></span><input type="range" min="0" max="${d.duration-1}" step="1" value="${Math.min(current,d.duration-1)}" data-seek-device="${esc(d.id)}" data-content-id="${esc(d.content_id)}" aria-label="${esc(d.id)} 跳转播放进度" aria-valuetext="${filmTime(current)}" title="拖动后松开，跳到指定时间"></div>`
+  :`<div class="reportedProgress" role="progressbar" aria-label="播放进度" aria-valuemin="0" aria-valuemax="${d.duration}" aria-valuenow="${current}" style="--played:${current/d.duration}"><span></span></div>`;
  return `<label class="localFilm">影片<select data-film-device="${esc(d.id)}" aria-label="${esc(d.id)} 选择影片" ${responsiveDevice(d)?'':'disabled'}><option value="">请选择</option>${snapshot.videos.map(v=>`<option value="${esc(v.id)}" ${v.id===choice?'selected':''}>${esc(v.title)}</option>`).join('')}</select></label>
- <div class="filmStatus ${progress?'withProgress':''}">${progress?`<div class="reportedProgress" role="progressbar" aria-label="播放进度" aria-valuemin="0" aria-valuemax="${d.duration}" aria-valuenow="${Math.min(d.seconds,d.duration)}"><span style="--played:${Math.min(1,d.seconds/d.duration)}"></span></div><time><span data-time="${esc(d.id)}">${filmTime(d.seconds)}</span> / ${filmTime(d.duration)}</time>`:`<small>${esc(title)}</small>`}</div>`;
+ <div class="filmStatus ${progress?'withProgress':''}">${progress?`${bar}<time><span data-time="${esc(d.id)}">${filmTime(d.seconds)}</span> / ${filmTime(d.duration)}</time>`:`<small>${esc(title)}</small>`}</div>`;
 }
+let seekPointer=null;
+document.addEventListener('pointerdown',e=>{
+ if(e.target.matches('[data-seek-device]')&&e.isPrimary&&e.button===0)seekPointer={slider:e.target,id:e.pointerId};
+});
+for(const event of ['pointerup','pointercancel'])window.addEventListener(event,e=>{
+ if(e.pointerId===seekPointer?.id)seekPointer=null;
+});
+function paintProgress(bar,clock,seconds,duration){
+ const slider=bar.querySelector('input');
+ const position=Math.min(seconds,duration);
+ bar.style.setProperty('--played',position/duration);
+ clock.textContent=filmTime(position);
+ if(slider){
+  slider.value=Math.min(position,Number(slider.max));
+  slider.setAttribute('aria-valuetext',filmTime(position));
+ }else bar.setAttribute('aria-valuenow',position);
+}
+document.addEventListener('input',e=>{
+ const slider=e.target;
+ if(!slider.matches('[data-seek-device]'))return;
+ const status=slider.closest('.filmStatus');
+ paintProgress(slider.parentElement,status.querySelector('[data-time]'),slider.valueAsNumber,Number(slider.max)+1);
+});
+document.addEventListener('change',async e=>{
+ const slider=e.target;
+ if(!slider.matches('[data-seek-device]')||!control())return;
+ try{
+  await api('command',{action:'seek',target:slider.dataset.seekDevice,content_id:slider.dataset.contentId,seconds:slider.valueAsNumber});
+  await readStatus();
+ }catch(error){showError(error.message);draw()}
+});
 function showLibrary(){
  if(!control()||page!=='video'||(!libraryLegacy&&!availableThemes().includes(libraryFilter)))return;
  stopPreview();libraryView='list';$('library').dataset.view='list';$('library').dataset.category=libraryLegacy?'':libraryFilter;
@@ -803,15 +839,13 @@ function draw(){
  if(!snapshot||settings())return;const ds=snapshot.devices;
  if(selected&&!ds.some(d=>d.id===selected&&matches(d)))selected='';
  const sig=page==='car'?JSON.stringify([page,snapshot.cart.connected]):JSON.stringify([page,session.role,filter,selected,snapshot.cart.connected,snapshot.themes,snapshot.videos,ds.map(({seconds,lastReport,volume_percent,...d})=>({...d,hasVolume:Number.isInteger(volume_percent)}))]);
- if(sig!==signature && ['video','join'].includes(page) && (volumePointer||document.querySelector('select:open, .topicMenu[open], .deviceMenu[open], [data-alias-input]:focus')))return;
+ if(sig!==signature && ['video','join'].includes(page) && (volumePointer||seekPointer||document.querySelector('select:open, .topicMenu[open], .deviceMenu[open], [data-alias-input]:focus')))return;
  if(sig!==signature){signature=sig;if(page==='video'){video(ds);thumbnails()}if(page==='join')join(ds);if(page==='car')car()}
  else if(page==='video'){document.querySelectorAll('[data-time]').forEach(e=>{
   const d=ds.find(d=>d.id===e.dataset.time);
-  if(!d)return;
-  e.textContent=filmTime(d.seconds);
+  if(!d||e.dataset.time===seekPointer?.slider.dataset.seekDevice)return;
   const progress=e.closest('.filmStatus').querySelector('.reportedProgress');
-  progress.setAttribute('aria-valuenow',Math.min(d.seconds,d.duration));
-  progress.firstElementChild.style.setProperty('--played',Math.min(1,d.seconds/d.duration));
+  paintProgress(progress,e,d.seconds,d.duration);
  })}
  else if(page==='car')paintMotion(snapshot.cart);
  if(page==='video'&&!control())paintMotion(snapshot.cart);

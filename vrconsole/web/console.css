@@ -348,6 +348,14 @@ button:active:not(:disabled):not([data-dir]):not([data-act=emergency]){transform
 }
 .reportedProgress span{display:block;height:100%;transform:scaleX(var(--played,0));transform-origin:left;background:var(--status-paused)}
 .device[data-state=playing] .reportedProgress span{background:var(--status-playing);transition:transform var(--motion-enter) linear}
+.reportedProgress.seekTrack{position:relative;height:var(--space-24);overflow:visible;background:none;border-radius:0}
+.seekTrack::before,.reportedProgress.seekTrack span{position:absolute;inset:0 0;margin:auto 0;height:var(--space-4);border-radius:var(--radius-pill)}
+.seekTrack::before{content:"";background:var(--bg-elevated)}
+.seekTrack input{position:relative;appearance:none;width:100%;height:100%;margin:0;padding:0;background:transparent;border:0;cursor:pointer;touch-action:none}
+.seekTrack input::-webkit-slider-runnable-track{background:transparent}
+.seekTrack input::-webkit-slider-thumb{appearance:none;width:var(--space-12);height:var(--space-12);border-radius:50%;background:var(--accent);opacity:0;transition:opacity var(--motion-response) ease}
+.seekTrack:is(:hover,:focus-within) input::-webkit-slider-thumb{opacity:1}
+.device[data-state=playing] .seekTrack:active span{transition:none}
 .commandPulse{
  position:fixed;z-index:6;border-radius:var(--radius-control);overflow:hidden;pointer-events:none;
 }
